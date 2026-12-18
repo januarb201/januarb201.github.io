@@ -1,0 +1,139 @@
+name: Build Sumeleh
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate site
+        run: node -e '
+          const fs = require("fs");
+          const path = require("path");
+
+          const SERIES = [
+            "Seri Kesadaran",
+            "Seri Kehidupan",
+            "Seri ITS 1991",
+            "Seri Ndobos Sukolilo 1991",
+            "Seri IT Support",
+            "Seri Receh",
+            "Seri Memoar Jalan Sunyi Cindo Desa"
+          ];
+
+          const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+
+          function mdToHtml(md) {
+            let h = esc(md.trim());
+            h = h.replace(/^### (.+)$/gm, "<h3>$1</h3>");
+            h = h.replace(/^## (.+)$/gm, "<h2>$1</h2>");
+            h = h.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+            h = h.replace(/\*(.+?)\*/g, "<em>$1</em>");
+            h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "<a href=\"$2\" target=\"_blank\" rel=\"noopener\">$1</a>");
+            return h.split(/\n\s*\n/).map(p => p.startsWith("<h") ? p : "<p>" + p.replace(/\n/g, "<br>") + "</p>").join("\n");
+          }
+
+          function layout(title, body, prefix) {
+            return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — sumeleh.my.id</title><style>
+              body{max-width:650px;margin:40px auto;padding:0 20px;font:17px/1.75 Georgia,serif;color:#111;background:#fff}
+              header{border-bottom:1px solid #ddd;padding-bottom:14px;margin-bottom:28px}
+              h1{font-size:1.5em;font-weight:normal;margin:0 0 6px}
+              nav{font:14px/1.4 -apple-system,sans-serif;display:flex;flex-wrap:wrap;gap:12px}
+              a{color:#111;text-decoration:underline;text-decoration-color:#aaa;text-underline-offset:3px}
+              ul{list-style:none;padding:0;margin:0}
+              li{margin:10px 0}
+              .meta{font:13px/1.4 monospace;color:#666;margin-right:10px}
+              h2{font:600 13px/1.4 -apple-system,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#444;margin:32px 0 12px}
+              footer{margin-top:52px;padding-top:14px;border-top:1px solid #ddd;font:13px/1.5 -apple-system,sans-serif;color:#666}
+            </style></head><body>
+              <header>
+                <h1><a href="${prefix}index.html" style="text-decoration:none">sumeleh.my.id</a></h1>
+                <nav>
+                  <a href="${prefix}index.html">Semua Seri</a>
+                  <a href="https://januarb201.blogspot.com" target="_blank" rel="noopener">Blogspot</a>
+                </nav>
+              </header>
+              <main>${body}</main>
+              <footer>sumeleh.my.id — catatan hitam putih tanpa gangguan.</footer>
+            </body></html>`;
+          }
+
+          const postsDir = "posts";
+          fs.mkdirSync(postsDir, { recursive: true });
+          const files = fs.readdirSync(postsDir).filter(f => f.endsWith(".md")).sort().reverse();
+
+          const posts = files.map(file => {
+            const raw = fs.readFileSync(path.join(postsDir, file), "utf8");
+            const m = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n([\s\S]*)$/);
+            const meta = {};
+            if (m) m[1].split("\n").forEach(line => {
+              const idx = line.indexOf(":");
+              if (idx > -1) meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+            });
+            const base = file.replace(/\.md$/, "");
+            return {
+              slug: base,
+              title: meta.title || base,
+              date: meta.date || "",
+              seri: SERIES.includes(meta.seri) ? meta.seri : SERIES[1],
+              body: mdToHtml(m ? m[2] : raw)
+            };
+          });
+
+          fs.mkdirSync("p", { recursive: true });
+          fs.mkdirSync("seri", { recursive: true });
+
+          for (const p of posts) {
+            const html = layout(p.title, `
+              <p class="meta">${esc(p.date)} · <a href="../seri/${slug(p.seri)}.html">${esc(p.seri)}</a></p>
+              <h1 style="font-size:1.7em;margin-bottom:20px">${esc(p.title)}</h1>
+              ${p.body}
+            `, "../");
+            fs.writeFileSync(path.join("p", p.slug + ".html"), html);
+          }
+
+          for (const s of SERIES) {
+            const items = posts.filter(p => p.seri === s);
+            const list = items.length
+              ? "<ul>" + items.map(p => `<li><span class="meta">${esc(p.date)}</span><a href="../p/${p.slug}.html">${esc(p.title)}</a></li>`).join("") + "</ul>"
+              : "<p>Belum ada tulisan di seri ini.</p>";
+            fs.writeFileSync(path.join("seri", slug(s) + ".html"), layout(s, `<h2>${esc(s)}</h2>${list}`, "../"));
+          }
+
+          const seriesLinks = "<ul>" + SERIES.map(s => {
+            const count = posts.filter(p => p.seri === s).length;
+            return `<li><a href="seri/${slug(s)}.html">${esc(s)}</a> <span class="meta">(${count})</span></li>`;
+          }).join("") + "</ul>";
+
+          const latest = posts.slice(0, 15).map(p =>
+            `<li><span class="meta">${esc(p.date)}</span><a href="p/${p.slug}.html">${esc(p.title)}</a> <span class="meta">[${esc(p.seri)}]</span></li>`
+          ).join("");
+
+          const homeBody = `
+            <h2>Seri Utama</h2>
+            ${seriesLinks}
+            <h2>Tulisan Terbaru</h2>
+            ${latest ? "<ul>" + latest + "</ul>" : "<p>Belum ada artikel di folder <code>posts/</code>.</p>"}
+          `;
+          fs.writeFileSync("index.html", layout("Beranda", homeBody, ""));
+        '
+      - name: Commit generated pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html p seri
+          if ! git diff --cached --quiet; then
+            git commit -m "build: update posts and series [skip ci]"
+            git push
+          fi
